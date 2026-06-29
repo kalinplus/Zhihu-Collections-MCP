@@ -518,7 +518,7 @@ def get_article_nums_of_collection(collection_id):
     """
     try:
         collection_url = "https://www.zhihu.com/api/v4/collections/{}/items".format(collection_id)
-        html = requests.get(collection_url, headers=headers, cookies=cookies)
+        html = requests.get(collection_url, headers=api_headers, cookies=cookies)
         html.raise_for_status()
 
         # 页面总数
@@ -539,34 +539,39 @@ def get_article_urls_in_collection(collection_id):
     limit = 20
 
     article_nums = get_article_nums_of_collection(collection_id)
-    
+
     if article_nums is None or article_nums == 0:
         logging.warning(f"收藏夹 {collection_id} 没有文章或获取失败")
-        return [], []
+        return [], [], {}
 
     url_list = []
     title_list = []
+    content_html_map = {}
     while offset < article_nums:
         collection_url = "https://www.zhihu.com/api/v4/collections/{}/items?offset={}&limit={}".format(collection_id,
                                                                                                        offset, limit)
         try:
             logging.info(f"请求收藏夹API: offset={offset}, limit={limit}")
-            html = requests.get(collection_url, headers=headers, cookies=cookies)
+            html = requests.get(collection_url, headers=api_headers, cookies=cookies)
             html.raise_for_status()
             content = html.json()
             logging.info(f"成功获取 {len(content.get('data', []))} 个项目")
         except Exception as e:
             logging.error(f"请求收藏夹API失败: {str(e)}")
             # 返回已获取的内容而不是None
-            return url_list, title_list
+            return url_list, title_list, content_html_map
 
         for el in content.get('data', []):
             try:
-                url_list.append(el['content']['url'])
+                item_url = el['content']['url']
+                url_list.append(item_url)
                 if el['content']['type'] == 'answer':
                     title_list.append(el['content']['question']['title'])
                 else:
                     title_list.append(el['content']['title'])
+                # Save HTML content from API as fallback
+                if 'content' in el['content'] and el['content']['content']:
+                    content_html_map[item_url] = el['content']['content']
                 logging.debug(f"添加文章: {el['content'].get('title', '未知标题')}")
             except Exception as e:
                 logging.warning(f"解析文章项目失败: {str(e)}")
@@ -583,7 +588,7 @@ def get_article_urls_in_collection(collection_id):
         offset += limit
 
     logging.info(f"收藏夹 {collection_id} 总共获取到 {len(url_list)} 个有效文章")
-    return url_list, title_list
+    return url_list, title_list, content_html_map
 
 
 # 获得单条答案的数据
@@ -1003,7 +1008,7 @@ def process_single_collection(collection_name, collection_url):
         logging.info(f"解析得到收藏夹ID: {collection_id}")
         flush_logs()
         
-        urls, titles = get_article_urls_in_collection(collection_id)
+        urls, titles, content_html_map = get_article_urls_in_collection(collection_id)
         
         if not urls:
             logging.warning(f"收藏夹 '{collection_name}' 没有获取到任何文章")
@@ -1063,7 +1068,11 @@ def process_single_collection(collection_name, collection_url):
             flush_logs()
             
             if url.find('zhuanlan') != -1:
-                content = get_single_post_content(url)
+                # Directly use HTML content from collection API, no separate page request
+                if url in content_html_map:
+                    content = html_template(content_html_map[url])
+                else:
+                    content = get_single_post_content(url)
             else:
                 content = get_single_answer_content(url)
             
